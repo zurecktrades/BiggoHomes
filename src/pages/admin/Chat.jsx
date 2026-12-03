@@ -2,7 +2,6 @@ import React, { useState, useEffect, useRef } from 'react';
 import { supabase } from '../../lib/supabaseClient';
 import { useAuthStore } from '../../store/useAuthStore';
 import { Send, Search, MessageSquare, Settings, Upload, Loader2, CheckCircle2, AlertCircle, ArrowLeft, RefreshCw } from 'lucide-react';
-import { toast } from 'react-toastify';
 
 const showCustomToast = (title, message, type = 'success') => {
   toast(
@@ -43,7 +42,7 @@ export default function AdminMessagesPage() {
 
   const messagesEndRef = useRef(null);
 
-  // Load investors & unread counts
+  // Load investors & unread counts across ALL admin-bound messages
   useEffect(() => {
     const fetchInvestorsAndUnreads = async () => {
       const { data: invData } = await supabase
@@ -55,10 +54,10 @@ export default function AdminMessagesPage() {
       if (invData) {
         setInvestors(invData);
 
+        // Fetch unread messages sent by investors
         const { data: msgData } = await supabase
           .from('messages')
           .select('sender_id')
-          .eq('receiver_id', user.id)
           .eq('is_read', false);
 
         if (msgData) {
@@ -85,14 +84,13 @@ export default function AdminMessagesPage() {
         { event: 'INSERT', schema: 'public', table: 'messages' },
         (payload) => {
           const newMsg = payload.new;
-          if (newMsg.receiver_id === user.id) {
-            if (!selectedInvestor || selectedInvestor.id !== newMsg.sender_id) {
-              setUnreadCounts((prev) => ({
-                ...prev,
-                [newMsg.sender_id]: (prev[newMsg.sender_id] || 0) + 1,
-              }));
-              showCustomToast("New Message", "You have received a new message from an investor.");
-            }
+          // Notify for messages originating from an investor
+          if (!selectedInvestor || selectedInvestor.id !== newMsg.sender_id) {
+            setUnreadCounts((prev) => ({
+              ...prev,
+              [newMsg.sender_id]: (prev[newMsg.sender_id] || 0) + 1,
+            }));
+            showCustomToast("New Message", "You have received a new message from an investor.");
           }
         }
       )
@@ -103,7 +101,7 @@ export default function AdminMessagesPage() {
     };
   }, [user, selectedInvestor]);
 
-  // Select Investor & mark messages as read
+  // Select Investor & mark messages from this investor as read
   const handleSelectInvestor = async (inv) => {
     setSelectedInvestor(inv);
     setManagerNameInput(inv.manager_name || 'BiggoHomes Concierge');
@@ -114,18 +112,17 @@ export default function AdminMessagesPage() {
     await supabase
       .from('messages')
       .update({ is_read: true })
-      .eq('sender_id', inv.id)
-      .eq('receiver_id', user.id);
+      .eq('sender_id', inv.id);
   };
 
-  // Fetch conversation for selected investor
+  // Fetch conversation for selected investor (ALL messages involving this investor)
   const fetchConversation = async () => {
-    if (!selectedInvestor || !user) return;
+    if (!selectedInvestor) return;
 
     const { data } = await supabase
       .from('messages')
       .select('*')
-      .or(`and(sender_id.eq.${user.id},receiver_id.eq.${selectedInvestor.id}),and(sender_id.eq.${selectedInvestor.id},receiver_id.eq.${user.id})`)
+      .or(`sender_id.eq.${selectedInvestor.id},receiver_id.eq.${selectedInvestor.id}`)
       .order('created_at', { ascending: true });
 
     if (data) setMessages(data);
@@ -133,11 +130,11 @@ export default function AdminMessagesPage() {
 
   useEffect(() => {
     fetchConversation();
-  }, [selectedInvestor, user]);
+  }, [selectedInvestor]);
 
-  // Realtime subscription for specific active conversation
+  // Realtime subscription for active conversation
   useEffect(() => {
-    if (!selectedInvestor || !user) return;
+    if (!selectedInvestor) return;
 
     const chatChannel = supabase
       .channel(`admin_chat_${selectedInvestor.id}`)
@@ -146,8 +143,8 @@ export default function AdminMessagesPage() {
         { event: 'INSERT', schema: 'public', table: 'messages' },
         (payload) => {
           if (
-            (payload.new.sender_id === selectedInvestor.id && payload.new.receiver_id === user.id) ||
-            (payload.new.sender_id === user.id && payload.new.receiver_id === selectedInvestor.id)
+            payload.new.sender_id === selectedInvestor.id ||
+            payload.new.receiver_id === selectedInvestor.id
           ) {
             setMessages((prev) => {
               if (prev.some((msg) => msg.id === payload.new.id)) return prev;
@@ -161,9 +158,9 @@ export default function AdminMessagesPage() {
     return () => {
       supabase.removeChannel(chatChannel);
     };
-  }, [selectedInvestor, user]);
+  }, [selectedInvestor]);
 
-  // Manual Refresh Handler for Admin Chat
+  // Manual Refresh Handler
   const handleManualRefresh = async () => {
     setRefreshing(true);
     await fetchConversation();
@@ -182,15 +179,19 @@ export default function AdminMessagesPage() {
     const text = newMessage;
     setNewMessage('');
 
-    await supabase.from('messages').insert({
+    const { error } = await supabase.from('messages').insert({
       sender_id: user.id,
       receiver_id: selectedInvestor.id,
       content: text,
+      status: 'active',
       is_read: false,
     });
 
-    // Fallback sync
-    fetchConversation();
+    if (error) {
+      showCustomToast("Error", "Failed to send message.", "error");
+    } else {
+      fetchConversation();
+    }
   };
 
   const handleSaveManagerName = async (e) => {
@@ -267,7 +268,7 @@ export default function AdminMessagesPage() {
   return (
     <div className="h-[calc(100vh-140px)] min-h-[500px] bg-white dark:bg-[#0B1F4B]/60 border border-slate-200 dark:border-slate-800 rounded-2xl shadow-lg flex overflow-hidden font-sans relative">
       
-      {/* Left Sidebar: Investor List (Hidden on mobile when an investor is active) */}
+      {/* Left Sidebar: Investor List */}
       <div className={`w-full md:w-80 border-r border-slate-200 dark:border-slate-800 flex flex-col bg-slate-50 dark:bg-[#071326]/40 flex-shrink-0 ${
         selectedInvestor ? 'hidden md:flex' : 'flex'
       }`}>
@@ -325,7 +326,7 @@ export default function AdminMessagesPage() {
         </div>
       </div>
 
-      {/* Right Pane: Conversation Area (Hidden on mobile when no investor is selected) */}
+      {/* Right Pane: Conversation Area */}
       <div className={`flex-1 flex flex-col bg-white dark:bg-[#0B1F4B] ${
         !selectedInvestor ? 'hidden md:flex' : 'flex'
       }`}>
@@ -334,7 +335,6 @@ export default function AdminMessagesPage() {
             {/* Chat Header */}
             <div className="p-3 sm:p-4 border-b border-slate-200 dark:border-slate-800 flex items-center justify-between bg-white dark:bg-[#0B1F4B] gap-2">
               <div className="flex items-center space-x-3 truncate">
-                {/* Mobile Back Button */}
                 <button
                   onClick={() => setSelectedInvestor(null)}
                   className="md:hidden p-2 rounded-xl bg-slate-100 dark:bg-white/10 text-slate-600 dark:text-slate-200 flex-shrink-0"
@@ -359,7 +359,6 @@ export default function AdminMessagesPage() {
               </div>
 
               <div className="flex items-center space-x-2">
-                {/* Manual Refresh Button */}
                 <button
                   onClick={handleManualRefresh}
                   disabled={refreshing}
@@ -428,11 +427,12 @@ export default function AdminMessagesPage() {
             {/* Messages Feed */}
             <div className="flex-1 p-4 sm:p-6 overflow-y-auto space-y-4 bg-slate-50/50 dark:bg-[#071326]/30">
               {messages.map((msg) => {
-                const isMe = msg.sender_id === user.id;
+                // Sent by any admin (or not sent by the selected investor)
+                const isFromAdmin = msg.sender_id !== selectedInvestor.id;
                 return (
-                  <div key={msg.id} className={`flex ${isMe ? 'justify-end' : 'justify-start'}`}>
+                  <div key={msg.id} className={`flex ${isFromAdmin ? 'justify-end' : 'justify-start'}`}>
                     <div className={`max-w-[85%] sm:max-w-[70%] p-3.5 rounded-2xl text-xs leading-relaxed ${
-                      isMe 
+                      isFromAdmin 
                         ? 'bg-[#0B1F4B] dark:bg-[#D9A52E] text-white dark:text-[#0B1F4B] rounded-br-none shadow-md font-semibold' 
                         : 'bg-white dark:bg-[#10213B] border border-slate-200 dark:border-slate-800 rounded-bl-none shadow-sm'
                     }`}>
